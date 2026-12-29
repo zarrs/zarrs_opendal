@@ -33,6 +33,41 @@ async fn memory() -> Result<(), Box<dyn Error>> {
 }
 
 #[tokio::test]
+async fn partial_read_bounds() -> Result<(), Box<dyn Error>> {
+    use zarrs_storage::{
+        byte_range::ByteRange, AsyncReadableStorageTraits, AsyncWritableStorageTraits,
+        StorageError, StoreKey,
+    };
+
+    let store = AsyncOpendalStore::new(Operator::new(opendal::services::Memory::default())?);
+    let key = StoreKey::new("data")?;
+    store.set(&key, vec![1, 2, 3].into()).await?;
+
+    for range in [
+        ByteRange::from(3..),
+        ByteRange::from(3..3),
+        ByteRange::Suffix(0),
+    ] {
+        assert!(store.get_partial(&key, range).await?.unwrap().is_empty());
+    }
+    for range in [
+        ByteRange::from(4..),
+        ByteRange::from(4..4),
+        ByteRange::from(2..4),
+        ByteRange::Suffix(4),
+    ] {
+        assert!(matches!(
+            store.get_partial(&key, range).await,
+            Err(StorageError::InvalidByteRangeError(_))
+        ));
+    }
+    let overflow = ByteRange::FromStart(1, Some(u64::MAX));
+    let err = store.get_partial(&key, overflow).await.unwrap_err();
+    assert!(err.to_string().contains("range"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn memory_async_storage_adapters() -> Result<(), Box<dyn Error>> {
     let builder = opendal::services::Memory::default();
     let op = Operator::new(builder)?;

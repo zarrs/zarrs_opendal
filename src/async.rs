@@ -2,10 +2,10 @@ use futures::stream::TryStreamExt;
 use futures::{future, StreamExt};
 use opendal::Operator;
 
-use zarrs_storage::byte_range::ByteRangeIterator;
+use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 use zarrs_storage::{
-    byte_range::InvalidByteRangeError, AsyncListableStorageTraits, AsyncReadableStorageTraits,
-    AsyncWritableStorageTraits, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix,
+    AsyncListableStorageTraits, AsyncReadableStorageTraits, AsyncWritableStorageTraits,
+    StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix,
 };
 use zarrs_storage::{AsyncMaybeBytesIterator, Bytes, MaybeBytes, OffsetBytesIterator};
 
@@ -59,11 +59,23 @@ impl AsyncReadableStorageTraits for AsyncOpendalStore {
         if let (Some(size), Some(reader)) = (size?, handle_result_notfound(reader)?) {
             let byte_ranges_fetch = byte_ranges
                 .map(|byte_range| {
-                    let byte_range_opendal = byte_range.to_range(size);
-                    if byte_range_opendal.end > size {
-                        Err(InvalidByteRangeError::new(byte_range, size).into())
+                    let valid = match byte_range {
+                        ByteRange::FromStart(start, Some(length)) => {
+                            // zarrs_storage 0.4 also adds these when displaying an invalid range.
+                            let end = start.checked_add(length).ok_or_else(|| {
+                                StorageError::Other(format!(
+                                    "byte range starting at {start} with length {length} overflows u64"
+                                ))
+                            })?;
+                            end <= size
+                        }
+                        ByteRange::FromStart(start, None) => start <= size,
+                        ByteRange::Suffix(length) => length <= size,
+                    };
+                    if valid {
+                        Ok(byte_range.to_range(size))
                     } else {
-                        Ok(byte_range_opendal)
+                        Err(InvalidByteRangeError::new(byte_range, size).into())
                     }
                 })
                 .collect::<Result<Vec<_>, StorageError>>()?;
